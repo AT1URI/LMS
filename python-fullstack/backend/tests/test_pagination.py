@@ -1,4 +1,6 @@
-import pytest
+from _helpers import load_tests_for, pytest
+
+load_tests = load_tests_for(globals())
 
 from pagination import (
     CursorExpiredError,
