@@ -1,4 +1,6 @@
-import pytest
+from _helpers import load_tests_for, pytest
+
+load_tests = load_tests_for(globals())
 from service import ApiError, boolean, choice, date, email, hex_color, integer, iso_date_only, number, phone_number, semver, slug, string_list, text, url, uuid
 
 
