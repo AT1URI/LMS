@@ -169,7 +169,7 @@ def handle(path, request, data):
             )
         else:
             token = request.cookies.get(COOKIE, "")
-            session = db.get("sessions", token_hash(token))
+            session = db.get("sessions", token_hash(token)) if token else None
             need(
                 session is not None and session["expires_at"] > now(),
                 "Sign in to continue",
