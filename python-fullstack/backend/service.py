@@ -1,5 +1,6 @@
 """Application rules shared by the REST endpoints; kept independent of FastAPI."""
 
+import math
 import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -18,7 +19,11 @@ def need(condition, message="Forbidden", status=403):
 
 
 def text(data, key, min_len=1, max_len=200):
-    value = data.get(key, "")
+    value = data.get(key)
+    if value is None and min_len == 0:
+        return ""
+    if value is None and key not in data:
+        value = ""
     need(isinstance(value, str), f"{key} must be text", 422)
     value = value.strip()
     need(
@@ -39,6 +44,21 @@ def integer(data, key, low, high):
     return value
 
 
+def boolean(data, key, default=False):
+    if key not in data or data[key] is None:
+        return default
+    val = data[key]
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("true", "1", "yes", "on"):
+            return True
+        if v in ("false", "0", "no", "off"):
+            return False
+    raise ApiError(422, f"{key} must be a boolean")
+
+
 def choice(data, key, options):
     value = text(data, key)
     need(value in options, f"Invalid {key}", 422)
@@ -48,16 +68,143 @@ def choice(data, key, options):
 def url(data, key, required=False):
     value = text(data, key, 1 if required else 0, 2000)
     if value:
-        p = urlparse(value)
+        try:
+            p = urlparse(value)
+            port = p.port
+            valid_port = port is None or (1 <= port <= 65535)
+            need(
+                p.scheme in ("http", "https")
+                and bool(p.hostname)
+                and valid_port
+                and not p.username
+                and not p.password,
+                f"{key} must be an HTTP(S) URL",
+                422,
+            )
+        except (ValueError, TypeError):
+            raise ApiError(422, f"{key} must be an HTTP(S) URL")
+    return value
+
+
+def email(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 254)
+    if not val:
+        return ""
+    pattern = r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$"
+    need(
+        re.match(pattern, val) is not None and ".." not in val,
+        f"{key} must be a valid email address",
+        422,
+    )
+    return val.lower()
+
+
+def number(data, key, low=None, high=None):
+    value = data.get(key)
+    need(
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value),
+        f"{key} must be a number",
+        422,
+    )
+    fval = float(value)
+    if low is not None:
+        need(fval >= low, f"{key} must be at least {low}", 422)
+    if high is not None:
+        need(fval <= high, f"{key} must be at most {high}", 422)
+    return fval
+
+
+def string_list(data, key, min_items=0, max_items=100, item_min_len=1, item_max_len=100):
+    val = data.get(key)
+    if val is None and min_items == 0 and key not in data:
+        return []
+    need(isinstance(val, (list, tuple)), f"{key} must be a list", 422)
+    need(
+        min_items <= len(val) <= max_items,
+        f"{key} must contain {min_items}–{max_items} items",
+        422,
+    )
+    result = []
+    for item in val:
+        need(isinstance(item, str), f"Items in {key} must be text", 422)
+        s = item.strip()
         need(
-            p.scheme in ("http", "https")
-            and bool(p.hostname)
-            and not p.username
-            and not p.password,
-            f"{key} must be an HTTP(S) URL",
+            item_min_len <= len(s) <= item_max_len,
+            f"Items in {key} must be {item_min_len}–{item_max_len} characters",
             422,
         )
-    return value
+        result.append(s)
+    return result
+
+
+def uuid(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 36)
+    if not val:
+        return ""
+    pattern = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    need(re.match(pattern, val) is not None, f"{key} must be a valid UUID", 422)
+    return val.lower()
+
+
+def slug(data, key, min_len=1, max_len=80, required=True):
+    val = text(data, key, min_len if required else 0, max_len)
+    if not val:
+        return ""
+    pattern = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    need(
+        re.match(pattern, val) is not None,
+        f"{key} must be a lowercase URL slug",
+        422,
+    )
+    return val
+
+
+def hex_color(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 9)
+    if not val:
+        return ""
+    pattern = r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"
+    need(re.match(pattern, val) is not None, f"{key} must be a valid hex color code", 422)
+    return val.lower()
+
+
+def iso_date_only(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 10)
+    if not val:
+        return ""
+    pattern = r"^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$"
+    need(re.match(pattern, val) is not None, f"{key} must be a valid YYYY-MM-DD date", 422)
+    try:
+        from datetime import date as dt_date
+        dt_date.fromisoformat(val)
+    except ValueError:
+        raise ApiError(422, f"{key} must be a valid calendar date")
+    return val
+
+
+def semver(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 60)
+    if not val:
+        return ""
+    pattern = (
+        r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+        r"(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+        r"(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?"
+        r"(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$"
+    )
+    need(re.match(pattern, val) is not None, f"{key} must be a valid semantic version string", 422)
+    return val
+
+
+def phone_number(data, key, required=True):
+    val = text(data, key, 1 if required else 0, 16)
+    if not val:
+        return ""
+    pattern = r"^\+[1-9]\d{1,14}$"
+    need(re.match(pattern, val) is not None, f"{key} must be a valid E.164 phone number", 422)
+    return val
 
 
 def date(data, key):
@@ -70,7 +217,7 @@ def date(data, key):
             .isoformat(timespec="seconds")
             .replace("+00:00", "Z")
         )
-    except ValueError:
+    except (ValueError, TypeError):
         raise ApiError(422, f"Invalid {key}")
 
 
